@@ -1,0 +1,40 @@
+{
+    "name": "juggernautsei/oe-module-user-activation",
+    "description": "OpenEMR custom module for pre-login user activation, password setup, and MFA enrollment.",
+    "type": "openemr-module",
+    "license": "GPL-3.0-or-later",
+    "authors": [
+        {
+            "name": "Sherwin Gaddis",
+            "email": "sherwingaddis@gmail.com",
+            "role": "Developer"
+        }
+    ],
+    "keywords": [
+        "openemr",
+        "openemr-module",
+        "activation",
+        "mfa",
+        "totp",
+        "user-activation"
+    ],
+    "homepage": "https://github.com/juggernautsei/oe-module-user-activation",
+    "support": {
+        "issues": "https://github.com/juggernautsei/oe-module-user-activation/issues",
+        "source": "https://github.com/juggernautsei/oe-module-user-activation"
+    },
+    "require": {
+        "php": ">=8.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenEMR\\Modules\\UserActivation\\": "src/"
+        }
+    },
+    "extra": {
+        "openemr": {
+            "type": "custom-module",
+            "directory": "oe-module-user-activation"
+        }
+    }
+}

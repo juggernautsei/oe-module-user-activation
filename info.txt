@@ -1,0 +1,3 @@
+User Activation
+Custom OpenEMR module for pre-login user activation, temporary-password setup, and MFA enrollment without modifying OpenEMR core.
+
