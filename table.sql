@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS `oe_user_activation_requests` (
   `email` VARCHAR(255) DEFAULT NULL,
   `temp_password_hash` VARCHAR(255) DEFAULT NULL,
   `activation_token_hash` VARCHAR(255) DEFAULT NULL,
+  `pending_totp_enc` TEXT DEFAULT NULL,
   `status` ENUM('pending', 'completed', 'expired', 'revoked') NOT NULL DEFAULT 'pending',
   `failed_attempts` INT UNSIGNED NOT NULL DEFAULT 0,
   `last_failed_at` DATETIME DEFAULT NULL,

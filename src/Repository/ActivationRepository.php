@@ -17,10 +17,36 @@ class ActivationRepository
 {
     private const TABLE = 'oe_user_activation_requests';
 
+    private bool $schemaEnsured = false;
+
+    public function ensureSchema(): void
+    {
+        if ($this->schemaEnsured) {
+            return;
+        }
+
+        $this->schemaEnsured = true;
+
+        if (!$this->columnExists('activation_token_hash')) {
+            sqlStatement(
+                'ALTER TABLE `' . self::TABLE . '` ADD COLUMN `activation_token_hash` VARCHAR(255) DEFAULT NULL'
+            );
+        }
+
+        if (!$this->columnExists('pending_totp_enc')) {
+            sqlStatement(
+                'ALTER TABLE `' . self::TABLE . '` ADD COLUMN `pending_totp_enc` TEXT DEFAULT NULL'
+            );
+        }
+    }
+
     public function expireOldRequests(): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
-            "UPDATE `" . self::TABLE . "` SET `status` = 'expired', `updated_at` = NOW() " .
+            "UPDATE `" . self::TABLE . "` SET `status` = 'expired', `pending_totp_enc` = NULL, " .
+            "`activation_token_hash` = NULL, `updated_at` = NOW() " .
             "WHERE `status` = 'pending' AND `expires_at` < NOW()"
         );
     }
@@ -52,6 +78,8 @@ class ActivationRepository
      */
     public function createRequest(array $data): int
     {
+        $this->ensureSchema();
+
         return (int) QueryUtils::sqlInsert(
             "INSERT INTO `" . self::TABLE . "` " .
             "(`user_id`, `username`, `email`, `status`, `expires_at`, `created_by`) " .
@@ -90,6 +118,8 @@ class ActivationRepository
      */
     public function findById(int $id): ?array
     {
+        $this->ensureSchema();
+
         $row = sqlQuery(
             "SELECT ar.*, u.active " .
             "FROM `" . self::TABLE . "` ar " .
@@ -103,6 +133,8 @@ class ActivationRepository
 
     public function incrementFailedAttempts(int $id): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` " .
             "SET `failed_attempts` = `failed_attempts` + 1, `last_failed_at` = NOW(), `updated_at` = NOW() " .
@@ -113,17 +145,46 @@ class ActivationRepository
 
     public function markTempPasswordVerified(int $id): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` SET `last_temp_verified_at` = NOW(), `updated_at` = NOW() WHERE `id` = ?",
             [$id]
         );
     }
 
-    public function markCompleted(int $id): void
+    public function storeEnrollmentSecrets(int $id, string $activationTokenHash, string $pendingTotpEnc): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` " .
-            "SET `status` = 'completed', `completed_at` = NOW(), `updated_at` = NOW() " .
+            "SET `activation_token_hash` = ?, `pending_totp_enc` = ?, `last_temp_verified_at` = NOW(), `updated_at` = NOW() " .
+            "WHERE `id` = ? AND `status` = 'pending'",
+            [$activationTokenHash, $pendingTotpEnc, $id]
+        );
+    }
+
+    public function clearEnrollmentSecrets(int $id): void
+    {
+        $this->ensureSchema();
+
+        sqlStatement(
+            "UPDATE `" . self::TABLE . "` " .
+            "SET `activation_token_hash` = NULL, `pending_totp_enc` = NULL, `updated_at` = NOW() " .
+            "WHERE `id` = ?",
+            [$id]
+        );
+    }
+
+    public function markCompleted(int $id): void
+    {
+        $this->ensureSchema();
+
+        sqlStatement(
+            "UPDATE `" . self::TABLE . "` " .
+            "SET `status` = 'completed', `completed_at` = NOW(), `updated_at` = NOW(), " .
+            "`activation_token_hash` = NULL, `pending_totp_enc` = NULL " .
             "WHERE `id` = ?",
             [$id]
         );
@@ -131,9 +192,11 @@ class ActivationRepository
 
     public function markRevoked(int $id): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` " .
-            "SET `status` = 'revoked', `updated_at` = NOW() " .
+            "SET `status` = 'revoked', `activation_token_hash` = NULL, `pending_totp_enc` = NULL, `updated_at` = NOW() " .
             "WHERE `id` = ? AND `status` = 'pending'",
             [$id]
         );
@@ -141,9 +204,12 @@ class ActivationRepository
 
     public function markExpired(int $id): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` " .
-            "SET `status` = 'expired', `expires_at` = NOW(), `updated_at` = NOW() " .
+            "SET `status` = 'expired', `expires_at` = NOW(), `activation_token_hash` = NULL, " .
+            "`pending_totp_enc` = NULL, `updated_at` = NOW() " .
             "WHERE `id` = ? AND `status` = 'pending'",
             [$id]
         );
@@ -151,9 +217,12 @@ class ActivationRepository
 
     public function resetPendingActivation(int $id, string $expiresAt): void
     {
+        $this->ensureSchema();
+
         sqlStatement(
             "UPDATE `" . self::TABLE . "` " .
             "SET `failed_attempts` = 0, `last_failed_at` = NULL, `last_temp_verified_at` = NULL, " .
+            "`activation_token_hash` = NULL, `pending_totp_enc` = NULL, " .
             "`expires_at` = ?, `updated_at` = NOW() " .
             "WHERE `id` = ? AND `status` = 'pending'",
             [$expiresAt, $id]
@@ -162,14 +231,27 @@ class ActivationRepository
 
     public function closePendingForUser(int $userId, string $status): void
     {
+        $this->ensureSchema();
+
         if (!in_array($status, ['expired', 'revoked'], true)) {
             return;
         }
 
         sqlStatement(
-            "UPDATE `" . self::TABLE . "` SET `status` = ?, `updated_at` = NOW() " .
+            "UPDATE `" . self::TABLE . "` SET `status` = ?, `activation_token_hash` = NULL, " .
+            "`pending_totp_enc` = NULL, `updated_at` = NOW() " .
             "WHERE `user_id` = ? AND `status` = 'pending'",
             [$status, $userId]
         );
+    }
+
+    private function columnExists(string $column): bool
+    {
+        $row = sqlQuery(
+            'SHOW COLUMNS FROM `' . self::TABLE . '` LIKE ?',
+            [$column]
+        );
+
+        return !empty($row);
     }
 }

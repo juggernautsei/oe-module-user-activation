@@ -25,6 +25,11 @@ require_once OEGlobalsBag::getInstance()->getSrcDir() . '/classes/Totp.class.php
 require_once dirname(__DIR__) . '/src/Repository/ActivationRepository.php';
 require_once dirname(__DIR__) . '/src/Service/ActivationService.php';
 
+// H3: never cache credential / MFA enrollment pages
+header('Cache-Control: no-store, no-cache, must-revalidate, private');
+header('Pragma: no-cache');
+header('Referrer-Policy: no-referrer');
+
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
 if (empty($session->get('csrf_private_key', null))) {
     CsrfUtils::setupCsrfKey($session);
@@ -36,6 +41,46 @@ $step = 'verify';
 $enrollment = null;
 $username = '';
 
+/**
+ * Session keys after verify contain no password and no TOTP secret (P1 / H1).
+ */
+function clearActivationSession($session): void
+{
+    foreach ([
+        'oe_ua_activation_id',
+        'oe_ua_user_id',
+        'oe_ua_username',
+        'oe_ua_continuation_token',
+        'oe_ua_verified_at',
+        // legacy keys from pre-P1 releases
+        'oe_ua_temp_password',
+        'oe_ua_totp_secret',
+    ] as $key) {
+        $session->remove($key);
+    }
+}
+
+function loadEnrollmentFromServer($service, $session): ?array
+{
+    $activationId = (int) $session->get('oe_ua_activation_id');
+    $username = (string) $session->get('oe_ua_username');
+    $token = (string) $session->get('oe_ua_continuation_token');
+    $verifiedAt = (int) $session->get('oe_ua_verified_at');
+
+    if ($activationId <= 0 || $username === '' || $token === '') {
+        return null;
+    }
+    if ($verifiedAt <= 0 || (time() - $verifiedAt) > 1800) {
+        return null;
+    }
+
+    try {
+        return $service->getEnrollmentDisplay($activationId, $username, $token);
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     CsrfUtils::checkCsrfInput(INPUT_POST, dieOnFail: true);
     $action = (string) ($_POST['action'] ?? '');
@@ -45,15 +90,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $temporaryPassword = (string) ($_POST['temporary_password'] ?? '');
 
         try {
-            $request = $service->verifyTemporaryPassword($username, $temporaryPassword);
-            $enrollment = $service->createTotpEnrollment($username);
+            $result = $service->verifyTemporaryPassword($username, $temporaryPassword);
+            $request = $result['request'];
+            $enrollment = $result['enrollment'];
+
+            // H2: regenerate session id after privilege step
+            $session->migrate(true);
 
             $session->set('oe_ua_activation_id', (int) $request['id']);
             $session->set('oe_ua_user_id', (int) $request['user_id']);
             $session->set('oe_ua_username', $username);
-            $session->set('oe_ua_temp_password', $temporaryPassword);
-            $session->set('oe_ua_totp_secret', $enrollment['secret']);
+            $session->set('oe_ua_continuation_token', $result['continuation_token']);
             $session->set('oe_ua_verified_at', time());
+            // Explicitly drop any legacy secret keys
+            $session->remove('oe_ua_temp_password');
+            $session->remove('oe_ua_totp_secret');
 
             $step = 'complete';
         } catch (Throwable $e) {
@@ -64,15 +115,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $activationId = (int) $session->get('oe_ua_activation_id');
         $userId = (int) $session->get('oe_ua_user_id');
         $username = (string) $session->get('oe_ua_username');
-        $temporaryPassword = (string) $session->get('oe_ua_temp_password');
-        $totpSecret = (string) $session->get('oe_ua_totp_secret');
+        $continuationToken = (string) $session->get('oe_ua_continuation_token');
         $verifiedAt = (int) $session->get('oe_ua_verified_at');
+        $temporaryPassword = (string) ($_POST['temporary_password'] ?? '');
         $newPassword = (string) ($_POST['new_password'] ?? '');
         $confirmPassword = (string) ($_POST['confirm_password'] ?? '');
         $totpCode = trim((string) ($_POST['totp_code'] ?? ''));
 
         try {
-            if ($activationId <= 0 || $userId <= 0 || $username === '' || $temporaryPassword === '' || $totpSecret === '') {
+            if ($activationId <= 0 || $userId <= 0 || $username === '' || $continuationToken === '') {
                 throw new RuntimeException(xl('Activation session expired. Start again.'));
             }
             if ($verifiedAt <= 0 || (time() - $verifiedAt) > 1800) {
@@ -82,14 +133,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException(xl('Passwords do not match.'));
             }
 
-            $service->completeActivation($activationId, $userId, $username, $temporaryPassword, $newPassword, $totpSecret, $totpCode);
+            $service->completeActivation(
+                $activationId,
+                $userId,
+                $username,
+                $continuationToken,
+                $temporaryPassword,
+                $newPassword,
+                $totpCode
+            );
             clearActivationSession($session);
             $success = true;
             $step = 'success';
         } catch (Throwable $e) {
             $error = $e->getMessage();
-            if ($totpSecret !== '' && $username !== '') {
-                $enrollment = $service->createTotpEnrollment($username, $totpSecret);
+            $enrollment = loadEnrollmentFromServer($service, $session);
+            if ($enrollment !== null) {
                 $step = 'complete';
             } else {
                 clearActivationSession($session);
@@ -97,19 +156,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     }
-}
-
-function clearActivationSession($session): void
-{
-    foreach ([
-        'oe_ua_activation_id',
-        'oe_ua_user_id',
-        'oe_ua_username',
-        'oe_ua_temp_password',
-        'oe_ua_totp_secret',
-        'oe_ua_verified_at',
-    ] as $key) {
-        $session->remove($key);
+} elseif (!empty($session->get('oe_ua_activation_id'))) {
+    // GET with active enrollment session: redisplay complete step from DB
+    $enrollment = loadEnrollmentFromServer($service, $session);
+    if ($enrollment !== null) {
+        $username = (string) $session->get('oe_ua_username');
+        $step = 'complete';
+    } else {
+        clearActivationSession($session);
     }
 }
 ?>
@@ -117,6 +171,7 @@ function clearActivationSession($session): void
 <html>
 <head>
     <?php Header::setupHeader(); ?>
+    <meta name="robots" content="noindex, nofollow">
     <title><?php echo xlt('Activate Account'); ?></title>
 </head>
 <body class="body_top">
@@ -134,11 +189,12 @@ function clearActivationSession($session): void
                 <?php echo xlt('Your password and authenticator app are set up. You can now log into OpenEMR normally.'); ?>
             </p>
         </div>
-        <a class="btn btn-primary" href="<?php echo attr(OEGlobalsBag::getInstance()->getWebRoot() . '/interface/login/login.php'); ?>">
+        <a class="btn btn-primary" href="<?php echo attr(OEGlobalsBag::getInstance()->get('webroot') . '/interface/login/login.php'); ?>">
             <?php echo xlt('Go To Login'); ?>
         </a>
     <?php } elseif ($step === 'complete' && $enrollment !== null) { ?>
         <p class="lead"><?php echo xlt('Set your permanent password and connect your authenticator app.'); ?></p>
+        <p class="text-muted"><?php echo xlt('Re-enter the temporary password from your administrator, then choose a new password and enter a code from your authenticator app.'); ?></p>
 
         <form method="post" action="activate.php" autocomplete="off">
             <input type="hidden" name="csrf_token_form" value="<?php echo attr(CsrfUtils::collectCsrfToken(session: $session)); ?>">
@@ -147,6 +203,11 @@ function clearActivationSession($session): void
             <div class="form-group">
                 <label><?php echo xlt('Username'); ?></label>
                 <input class="form-control" type="text" readonly value="<?php echo attr($username); ?>">
+            </div>
+
+            <div class="form-group">
+                <label for="temporary_password"><?php echo xlt('Temporary Password'); ?></label>
+                <input class="form-control" id="temporary_password" name="temporary_password" type="password" required autocomplete="current-password">
             </div>
 
             <div class="form-row">

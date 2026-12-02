@@ -19,6 +19,10 @@ require_once dirname(__DIR__, 4) . '/globals.php';
 require_once dirname(__DIR__) . '/src/Repository/ActivationRepository.php';
 require_once dirname(__DIR__) . '/src/Service/ActivationService.php';
 
+// H3: do not cache pages that may display temporary credentials
+header('Cache-Control: no-store, no-cache, must-revalidate, private');
+header('Pragma: no-cache');
+
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
 if (empty($session->get('csrf_private_key', null))) {
     CsrfUtils::setupCsrfKey($session);

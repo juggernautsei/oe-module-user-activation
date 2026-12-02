@@ -11,7 +11,7 @@
 return [
     'name' => 'User Activation',
     'description' => 'Pre-login account activation, temporary password setup, and MFA enrollment without modifying OpenEMR core.',
-    'version' => '0.1.0',
+    'version' => '0.1.1',
     'author' => 'Custom Development',
     'license' => 'GPL-3.0',
     'acl_category' => 'admin',
